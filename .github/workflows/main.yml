@@ -1,0 +1,84 @@
+name: Publish NULLS External 3106 Ready IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Prefijo del tag del Release"
+        required: true
+        default: "nulls-3106-ready"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack READY source
+        run: |
+          set -euo pipefail
+          rm -rf src dd Payload out_ipa
+          mkdir -p src Payload out_ipa
+
+          if [ -f "NULLS-EXTERNAL-3106-READY.zip" ]; then
+            unzip -q "NULLS-EXTERNAL-3106-READY.zip" -d src
+          elif [ -d "3106-main/ThreeOneOSSix.xcodeproj" ]; then
+            cp -R "3106-main" src/
+          else
+            echo "Falta NULLS-EXTERNAL-3106-READY.zip o 3106-main"
+            exit 1
+          fi
+
+      - name: Build .app and pack Payload IPA
+        run: |
+          set -euo pipefail
+          PROJ=$(find src -name "ThreeOneOSSix.xcodeproj" | head -n 1)
+          test -n "$PROJ"
+
+          SCHEME=$(xcodebuild -list -json -project "$PROJ" | python3 -c "import sys,json; d=json.load(sys.stdin); s=d.get('project',{}).get('schemes',[]); print(s[0] if s else 'ThreeOneOSSix')")
+          echo "Scheme: $SCHEME"
+
+          xcodebuild -project "$PROJ" \
+            -scheme "$SCHEME" \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath dd \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            ONLY_ACTIVE_ARCH=YES \
+            build
+
+          APP=$(find dd/Build/Products/Release-iphoneos -name "*.app" -maxdepth 1 | head -n 1)
+          test -n "$APP"
+          APP_NAME=$(basename "$APP")
+
+          cp -R "$APP" "Payload/"
+          codesign --force --deep --sign - "Payload/$APP_NAME" || true
+
+          zip -qry "out_ipa/NULLS-EXTERNAL-3106-READY.ipa" "Payload"
+          ls -lh "out_ipa/NULLS-EXTERNAL-3106-READY.ipa"
+          unzip -l "out_ipa/NULLS-EXTERNAL-3106-READY.ipa" | grep -E "Payload/.*\.app/" | head -n 15
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NULLS-EXTERNAL-3106-READY-IPA
+          path: out_ipa/NULLS-EXTERNAL-3106-READY.ipa
+          if-no-files-found: error
+
+      - name: Publish single GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}-r${{ github.run_number }}
+          name: NULLS External 3106 Ready #${{ github.run_number }}
+          files: out_ipa/NULLS-EXTERNAL-3106-READY.ipa
+          make_latest: true
